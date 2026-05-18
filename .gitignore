@@ -1,0 +1,15 @@
+.gradle/
+.idea/
+.omx/
+backups/
+**/build/
+**/release/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.log
+*.jks
+local.properties
+.DS_Store
+Thumbs.db
