@@ -1,0 +1,5 @@
+﻿package_name,word_order,word,word_key,chinese,audio_status,required_action,target_oss_url,notes
+初中英语词汇大全成品（无短语2069词),6,I,i,我,missing_audio_mapping,record_or_generate_mp3_then_upload_to_oss,,Needs exact single-word audio; do not reuse similar phrase audio.
+初中英语词汇大全成品（无短语2069词),42,a,a,一（个，件...）,missing_audio_mapping,record_or_generate_mp3_then_upload_to_oss,,Needs exact single-word audio; do not reuse similar phrase audio.
+初中英语词汇大全成品（无短语2069词),572,word,word,词,missing_audio_mapping,record_or_generate_mp3_then_upload_to_oss,,Needs exact single-word audio; do not reuse similar phrase audio.
+初中英语词汇大全成品（无短语2069词),1021,word,word,词,missing_audio_mapping,record_or_generate_mp3_then_upload_to_oss,,Needs exact single-word audio; do not reuse similar phrase audio.
