@@ -81,7 +81,15 @@ Gate B 已完成有效词包音频 manifest 对齐，全部有效词条已有可
 - 本地文件丢失时删除缓存索引并重新下载。
 - `uni.saveFile` 失败时只允许本次播放临时路径，不写入长期缓存。
 - 对象级缓存增加 `_gateCAudioKey`，避免切换英音/美音后复用旧发音类型。
-- 给公共 `InnerAudioContext` 增加 `onError` 兜底：本地路径播放失败时清缓存并重试下载一次。
+- 给公共 `InnerAudioContext` 增加 `onError` 兜底：本地路径播放失败时清缓存并重试下载一次，且每次点读最多只触发一次兜底重试。
+
+### 整体开发补充
+
+- `gateCPreloadAudioBatch` 增加预下载结果日志，输出 `{ total, success, failed }`。
+- 播放失败重试增加 `_gateCAudioRetried` 一次性保护，避免失效路径连续触发无限重试。
+- 新增整体开发与真机验收清单：
+  - `docs/gate-c/GATE_C_DEVELOPMENT_AND_DEVICE_ACCEPTANCE_2026-05-19.md`
+- Gate C 调整为整体开发流程：整体实现和真机验证完成前，不再按阶段开 Ready PR。
 
 ## 验证
 
@@ -103,10 +111,10 @@ Gate B 已完成有效词包音频 manifest 对齐，全部有效词条已有可
 - 当前仓库只有 uni-app 打包产物，没有可读源码与 source map，本次是在 `app-service.js` 产物层做小范围补丁，可维护性和 review 体验较差。
 - 预下载是顺序执行，稳定但会拖长首批完全缓存时间；需要真机测 5/10/15/30/45 词耗时。
 - `uni.saveFile` 后返回的本地路径在 Android 容器内需要真机验证可长期播放。
-- 缓存索引写在 storage，真实文件存在性未做逐项校验，若系统清理 saved file，可能需要重下。
+- 缓存命中已校验 saved file 是否存在，但 Android 容器内的长期文件保留行为仍需要真机验证。
 - 当前只完成静态语法验证，未完成真机播放验证。
 
-## Draft PR 后继续验证
+## 整体开发完成后继续验证
 
 - 真机 4G 下预下载 5/10/15/30/45 词耗时。
 - 断网后已缓存词可点读。
