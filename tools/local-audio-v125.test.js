@@ -768,6 +768,149 @@ async function testEachCloudUrlAttemptedOncePerClick() {
   );
 }
 
+async function testRuntimeCloudTempCacheReusesConfirmedOssTemp() {
+  const ossUrl =
+    "https://mrzai.oss-cn-shenzhen.aliyuncs.com/lytcaa111111111111111111111111111111.mp3";
+  const localPath =
+    "/sdcard/word/lytc/aa/lytcaa111111111111111111111111111111.mp3";
+  const ossTemp = "/tmp/gesture-oss.mp3";
+  const harness = createHarness({
+    permissionState: { granted: true, status: "granted" },
+    metadata: () => ({
+      status: 200,
+      data: ossUrl
+    }),
+    download: (url) => {
+      assert.strictEqual(url, ossUrl);
+      return { statusCode: 200, tempFilePath: ossTemp };
+    },
+    tempFiles: {
+      [ossTemp]: { exists: true, size: 4096 }
+    }
+  });
+
+  await harness.api.playWord({ word: "gesture" });
+  await flushMicrotasks();
+  await harness.api.playWord({ word: "gesture" });
+  await flushMicrotasks();
+
+  assert.strictEqual(harness.metadataCalls.length, 1);
+  assert.deepStrictEqual(harness.downloadCalls, [ossUrl]);
+  assert.strictEqual(countEvents(harness.logs, "metadata_cache_hit"), 1);
+  assert.strictEqual(countEvents(harness.logs, "local_miss_cache_hit"), 1);
+  assert.strictEqual(countEvents(harness.logs, "cloud_temp_cache_hit"), 1);
+  assert.strictEqual(countEvents(harness.logs, "cloud_download_start"), 1);
+  assert.strictEqual(harness.api.getActiveContext().src, ossTemp);
+  const cacheSizes = harness.api.getRuntimeCacheSizes();
+  assert.strictEqual(cacheSizes.metadata, 1);
+  assert.strictEqual(cacheSizes.localMiss, 1);
+  assert.strictEqual(cacheSizes.cloudTemp, 1);
+  assert(
+    harness.logs.some(
+      (entry) =>
+        entry.event === "local_miss" &&
+        entry.payload &&
+        entry.payload.localPath === localPath
+    ),
+    "Expected the first click to record the local miss before caching it"
+  );
+}
+
+async function testRuntimeCloudTempCacheErrorEvictsAndRedownloadsOnce() {
+  const ossUrl =
+    "https://mrzai.oss-cn-shenzhen.aliyuncs.com/lytcbb222222222222222222222222222222.mp3";
+  const firstTemp = "/tmp/platform-oss.mp3";
+  const secondTemp = "/tmp/platform-oss-redownload.mp3";
+  let downloadCount = 0;
+  const harness = createHarness({
+    permissionState: { granted: true, status: "granted" },
+    metadata: () => ({
+      status: 200,
+      data: ossUrl
+    }),
+    download: (url) => {
+      assert.strictEqual(url, ossUrl);
+      downloadCount += 1;
+      return {
+        statusCode: 200,
+        tempFilePath: downloadCount === 1 ? firstTemp : secondTemp
+      };
+    },
+    tempFiles: {
+      [firstTemp]: { exists: true, size: 4096 },
+      [secondTemp]: { exists: true, size: 4096 }
+    }
+  });
+
+  await harness.api.playWord({ word: "platform" });
+  await flushMicrotasks();
+  await harness.api.playWord({ word: "platform" });
+  const cacheContext = harness.api.getActiveContext();
+  assert.strictEqual(cacheContext.src, firstTemp);
+
+  await cacheContext.triggerError({ errMsg: "cached_temp_corrupt" });
+  await flushMicrotasks();
+  assert.deepStrictEqual(harness.downloadCalls, [ossUrl, ossUrl]);
+  assert.strictEqual(harness.api.getActiveContext().src, secondTemp);
+
+  await cacheContext.triggerError({ errMsg: "redownload_failed_to_play" });
+  await flushMicrotasks();
+  assert.strictEqual(
+    harness.downloadCalls.filter((url) => url === ossUrl).length,
+    2
+  );
+  assert.strictEqual(countEvents(harness.logs, "cloud_temp_cache_hit"), 1);
+  assert.strictEqual(countEvents(harness.logs, "play_error"), 2);
+}
+
+async function testFreshOssPlayErrorEvictsRuntimeCache() {
+  const ossUrl =
+    "https://mrzai.oss-cn-shenzhen.aliyuncs.com/lytccc333333333333333333333333333333.mp3";
+  const firstTemp = "/tmp/fresh-oss-failed.mp3";
+  const secondTemp = "/tmp/fresh-oss-redownload.mp3";
+  let ossDownloadCount = 0;
+  const harness = createHarness({
+    permissionState: { granted: true, status: "granted" },
+    metadata: () => ({
+      status: 200,
+      data: ossUrl
+    }),
+    download: (url) => {
+      if (url !== ossUrl) {
+        return { statusCode: 404, tempFilePath: "" };
+      }
+      ossDownloadCount += 1;
+      return {
+        statusCode: 200,
+        tempFilePath: ossDownloadCount === 1 ? firstTemp : secondTemp
+      };
+    },
+    tempFiles: {
+      [firstTemp]: { exists: true, size: 4096 },
+      [secondTemp]: { exists: true, size: 4096 }
+    }
+  });
+
+  await harness.api.playWord({ word: "freshfail" });
+  await flushMicrotasks();
+  const firstContext = harness.api.getActiveContext();
+  assert.strictEqual(firstContext.src, firstTemp);
+  assert.strictEqual(harness.api.getRuntimeCacheSizes().cloudTemp, 1);
+
+  await firstContext.triggerError({ errMsg: "fresh_oss_decode_error" });
+  await flushMicrotasks();
+  assert.strictEqual(harness.api.getRuntimeCacheSizes().cloudTemp, 0);
+
+  await harness.api.playWord({ word: "freshfail" });
+  await flushMicrotasks();
+  assert.strictEqual(
+    harness.downloadCalls.filter((url) => url === ossUrl).length,
+    2
+  );
+  assert.strictEqual(countEvents(harness.logs, "cloud_temp_cache_hit"), 0);
+  assert.strictEqual(harness.api.getActiveContext().src, secondTemp);
+}
+
 async function testPermissionPendingTimeoutDoesNotFallback() {
   const harness = createHarness({
     permissionState: {
@@ -821,6 +964,9 @@ async function main() {
   await testStaleProbeDoesNotOverrideLastClick();
   await testStaleDownloadDoesNotOverrideLastClick();
   await testEachCloudUrlAttemptedOncePerClick();
+  await testRuntimeCloudTempCacheReusesConfirmedOssTemp();
+  await testRuntimeCloudTempCacheErrorEvictsAndRedownloadsOnce();
+  await testFreshOssPlayErrorEvictsRuntimeCache();
   await testPermissionPendingTimeoutDoesNotFallback();
 
   assert(
@@ -838,6 +984,18 @@ async function main() {
   assert(
     source.includes("stale_result_discarded"),
     "Expected stale result logging in app-service.js"
+  );
+  assert(
+    source.includes("cloud_temp_cache_hit"),
+    "Expected runtime cloud temp cache hit logging in app-service.js"
+  );
+  assert(
+    source.includes("metadata_cache_hit"),
+    "Expected runtime metadata cache hit logging in app-service.js"
+  );
+  assert(
+    source.includes("local_miss_cache_hit"),
+    "Expected runtime local miss cache hit logging in app-service.js"
   );
   assert(
     source.includes("const gateCPreloadAudioBatch=e=>__async"),
