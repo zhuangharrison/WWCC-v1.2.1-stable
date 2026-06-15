@@ -1,5 +1,1 @@
 include ':simpleDemo'
-include ':uniplugin_component'
-
-// 确保模块路径正确
-project(':uniplugin_component').projectDir = new File('path/to/uniplugin_component') // 确认路径是否正确
