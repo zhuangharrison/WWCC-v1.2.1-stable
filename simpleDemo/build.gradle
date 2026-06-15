@@ -1,9 +1,12 @@
 apply plugin: 'com.android.application'
 
 def signingProps = new Properties()
-def signingPropsFile = rootProject.file('local.properties')
-if (signingPropsFile.exists()) {
-    signingPropsFile.withInputStream { signingProps.load(it) }
+def signingPropsFiles = [
+        rootProject.file('signing.properties'),
+        rootProject.file('local.properties')
+]
+signingPropsFiles.findAll { it.exists() }.each { propsFile ->
+    propsFile.withInputStream { signingProps.load(it) }
 }
 def signingProp = { name ->
     def value = signingProps.getProperty(name) ?: System.getenv(name)
@@ -21,8 +24,8 @@ android {
         applicationId "com.c8codex.forgetMe"
         minSdkVersion 21
         targetSdkVersion 33
-        versionCode 124
-        versionName "1.2.4"
+        versionCode 125
+        versionName "1.2.5"
         multiDexEnabled true
 //        compileOptions {
 //            sourceCompatibility JavaVersion.VERSION_1_8 // 淇敼: 浠嶫avaVersion.VERSION_1_8鏀逛负JavaVersion.VERSION_17
@@ -33,7 +36,7 @@ android {
         config {
             keyAlias signingProp('C8_KEY_ALIAS')
             keyPassword signingProp('C8_KEY_PASSWORD')
-            storeFile file(signingProp('C8_STORE_FILE'))
+            storeFile rootProject.file(signingProp('C8_STORE_FILE'))
             storePassword signingProp('C8_STORE_PASSWORD')
             v1SigningEnabled true
             v2SigningEnabled true
