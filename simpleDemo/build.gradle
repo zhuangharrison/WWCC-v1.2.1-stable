@@ -24,8 +24,8 @@ android {
         applicationId "com.c8codex.forgetMe"
         minSdkVersion 21
         targetSdkVersion 33
-        versionCode 125
-        versionName "1.2.5"
+        versionCode 126
+        versionName "1.2.6"
         multiDexEnabled true
 //        compileOptions {
 //            sourceCompatibility JavaVersion.VERSION_1_8 // 淇敼: 浠嶫avaVersion.VERSION_1_8鏀逛负JavaVersion.VERSION_17

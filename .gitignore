@@ -1,6 +1,7 @@
 .gradle/
 .idea/
 .omx/
+.tools/
 backups/
 **/build/
 **/release/
@@ -10,6 +11,7 @@ backups/
 *.dex
 *.log
 *.jks
+signing.properties
 local.properties
 .DS_Store
 Thumbs.db

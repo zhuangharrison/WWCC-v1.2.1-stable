@@ -5,8 +5,12 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
 
 import androidx.core.content.ContextCompat;
+
+import com.c8codex.forgetMe.audio.AudioPackManager;
 
 import org.json.JSONObject;
 
@@ -19,11 +23,45 @@ public class MyPandoraEntryActivity extends PandoraEntryActivity {
 
     private boolean audioPermissionRequestInFlight = false;
     private boolean audioPermissionDeniedThisProcess = false;
+    private AudioPackManager audioPackManager;
 
     @Override
     public void onCreate(Bundle bundle) {
         DCloudResourceGuard.ensureFresh(this);
+        audioPackManager = new AudioPackManager(this);
         super.onCreate(bundle);
+        applyTouchFeedbackSuppression("onCreate");
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        final View decorView = getWindow() == null ? null : getWindow().getDecorView();
+        if (decorView != null) {
+            decorView.post(() -> applyTouchFeedbackSuppression("onResume"));
+            return;
+        }
+        applyTouchFeedbackSuppression("onResume");
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyTouchFeedbackSuppression("onWindowFocusChanged");
+        }
+    }
+
+    public synchronized String getAudioPackStatus() {
+        return getAudioPackManager().getStatusJson();
+    }
+
+    public synchronized String extractAudioEntryByUrl(String audioUrl) {
+        return getAudioPackManager().extractAudioEntryByUrl(audioUrl);
+    }
+
+    public synchronized String clearAudioPackCache(long maxBytes) {
+        return getAudioPackManager().clearAudioPackCache(maxBytes);
     }
 
     public synchronized String requestAudioReadPermissionIfNeeded() {
@@ -161,6 +199,53 @@ public class MyPandoraEntryActivity extends PandoraEntryActivity {
             return "granted";
         }
         return "idle";
+    }
+
+    private AudioPackManager getAudioPackManager() {
+        if (audioPackManager == null) {
+            audioPackManager = new AudioPackManager(this);
+        }
+        return audioPackManager;
+    }
+
+    private void applyTouchFeedbackSuppression(String source) {
+        try {
+            final View decorView = getWindow() == null ? null : getWindow().getDecorView();
+            final View targetView = decorView != null ? decorView : findViewById(android.R.id.content);
+            if (targetView == null) {
+                Log.w(TAG, "touch.feedback_skip source=" + source + " reason=no_decor_view");
+                return;
+            }
+            final int updatedCount = disableTouchFeedbackRecursively(targetView);
+            Log.i(
+                    TAG,
+                    "touch.feedback_suppressed source=" + source
+                            + " root=" + (decorView != null ? "decor" : "content")
+                            + " updatedCount=" + updatedCount
+            );
+        } catch (Throwable throwable) {
+            Log.w(
+                    TAG,
+                    "touch.feedback_suppression_failed source=" + source
+                            + " error=" + escapeJson(throwable.getMessage())
+            );
+        }
+    }
+
+    private int disableTouchFeedbackRecursively(View view) {
+        if (view == null) {
+            return 0;
+        }
+        view.setSoundEffectsEnabled(false);
+        view.setHapticFeedbackEnabled(false);
+        int updatedCount = 1;
+        if (view instanceof ViewGroup) {
+            final ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                updatedCount += disableTouchFeedbackRecursively(group.getChildAt(index));
+            }
+        }
+        return updatedCount;
     }
 
     private String escapeJson(String value) {
