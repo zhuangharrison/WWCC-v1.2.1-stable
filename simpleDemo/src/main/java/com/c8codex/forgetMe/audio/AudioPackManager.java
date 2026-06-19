@@ -1,17 +1,22 @@
 package com.c8codex.forgetMe.audio;
 
+import android.content.res.AssetFileDescriptor;
+import android.content.res.AssetManager;
 import android.content.Context;
 import android.util.Log;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.net.URLDecoder;
+import java.nio.channels.FileChannel;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,6 +26,7 @@ import java.util.Map;
 
 public final class AudioPackManager {
     private static final String TAG = "WWCCAudioPack";
+    private static final String ASSET_PACK_DIR = "wwcc-audio";
     private static final String PACK_DIR_NAME = "wwcc-audio";
     private static final String CACHE_DIR_NAME = "wwcc-audio-pack";
     private static final String PACK_FILE_NAME = "word-audio-v1.pack";
@@ -40,9 +46,10 @@ public final class AudioPackManager {
     private String error = "";
     private int entryCount = 0;
     private long lastLoadAttemptAt = 0L;
-    private File packFile;
-    private File indexFile;
-    private File readyFile;
+    private PackSource activeSource;
+    private String activeSourceName = "";
+    private String activeSourcePath = "";
+    private long activePackBytes = -1L;
     private File cacheDir;
     private Map<String, AudioPackEntry> entries = Collections.emptyMap();
 
@@ -77,6 +84,7 @@ public final class AudioPackManager {
         if (entry == null) {
             return resultJson("missing", "", contentId, "", 0L, "entry_not_found");
         }
+        Log.i(TAG, "pack.lookup source=" + activeSourceName + " contentId=" + contentId);
 
         final Object lock = getEntryLock(contentId);
         synchronized (lock) {
@@ -85,7 +93,7 @@ public final class AudioPackManager {
                 final File cacheFile = new File(cacheDir, contentId + ".mp3");
                 if (isValidCache(cacheFile, entry)) {
                     cacheFile.setLastModified(System.currentTimeMillis());
-                    Log.i(TAG, "pack.cache_hit contentId=" + contentId);
+                    Log.i(TAG, "pack.cache_hit source=" + activeSourceName + " contentId=" + contentId);
                     return resultJson(
                             "ok",
                             "pack_cache",
@@ -125,7 +133,9 @@ public final class AudioPackManager {
                 }
                 cacheFile.setLastModified(System.currentTimeMillis());
                 clearAudioPackCacheInternal(DEFAULT_CACHE_MAX_BYTES);
-                Log.i(TAG, "pack.extract_hit contentId=" + contentId + " bytes=" + cacheFile.length());
+                Log.i(TAG, "pack.extract_hit source=" + activeSourceName
+                        + " contentId=" + contentId
+                        + " bytes=" + cacheFile.length());
                 return resultJson(
                         "ok",
                         "pack_extract",
@@ -135,7 +145,9 @@ public final class AudioPackManager {
                         ""
                 );
             } catch (Throwable throwable) {
-                Log.w(TAG, "pack.extract_error contentId=" + contentId + " error=" + safeMessage(throwable));
+                Log.w(TAG, "pack.extract_error source=" + activeSourceName
+                        + " contentId=" + contentId
+                        + " error=" + safeMessage(throwable));
                 return resultJson("io_error", "", contentId, "", 0L, safeMessage(throwable));
             }
         }
@@ -168,73 +180,111 @@ public final class AudioPackManager {
         status = "missing";
         error = "";
         entryCount = 0;
+        activeSource = null;
+        activeSourceName = "";
+        activeSourcePath = "";
+        activePackBytes = -1L;
         entries = Collections.emptyMap();
-        try {
-            File filesRoot = context.getExternalFilesDir(null);
-            if (filesRoot == null) {
-                filesRoot = context.getFilesDir();
-            }
-            final File baseDir = new File(filesRoot, PACK_DIR_NAME);
-            packFile = new File(baseDir, PACK_FILE_NAME);
-            indexFile = new File(baseDir, INDEX_FILE_NAME);
-            readyFile = new File(baseDir, READY_FILE_NAME);
 
-            if (!readyFile.isFile()) {
-                setStatus("missing", "ready_marker_missing");
+        final ArrayList<PackSource> sources = buildPackSources();
+        final StringBuilder errors = new StringBuilder();
+        String finalStatus = "missing";
+        for (PackSource source : sources) {
+            final LoadResult result = tryLoadSource(source);
+            if ("ready".equals(result.status)) {
+                activeSource = source;
+                activeSourceName = source.name();
+                activeSourcePath = source.displayPath();
+                activePackBytes = result.packBytes;
+                entries = result.entries;
+                entryCount = entries.size();
+                setStatus("ready", "");
+                ensureCacheDir();
+                source.writeNoMedia();
+                writeNoMedia(new File(cacheDir, ".nomedia"));
                 return;
             }
-            if (!packFile.isFile()) {
-                setStatus("missing", "pack_missing");
-                return;
+            if (!"missing".equals(result.status) && "missing".equals(finalStatus)) {
+                finalStatus = result.status;
             }
-            if (!indexFile.isFile()) {
-                setStatus("missing", "index_missing");
-                return;
-            }
-
-            final JSONObject ready = new JSONObject(readFileText(readyFile));
-            if (!VERSION.equals(ready.optString("version", ""))) {
-                setStatus("version_mismatch", "ready_version_mismatch");
-                return;
-            }
-            final long expectedPackBytes = ready.optLong("packBytes", -1L);
-            if (expectedPackBytes >= 0L && packFile.length() != expectedPackBytes) {
-                setStatus("corrupt", "pack_size_mismatch");
-                return;
-            }
-            final String expectedIndexSha256 = ready.optString("indexSha256", "");
-            if (expectedIndexSha256.length() > 0
-                    && !expectedIndexSha256.equalsIgnoreCase(sha256File(indexFile))) {
-                setStatus("corrupt", "index_sha256_mismatch");
-                return;
-            }
-
-            entries = readIndex(indexFile);
-            entryCount = entries.size();
-            final int expectedEntries = ready.optInt("entryCount", entryCount);
-            if (expectedEntries != entryCount) {
-                setStatus("version_mismatch", "entry_count_mismatch");
-                return;
-            }
-            setStatus("ready", "");
-            ensureCacheDir();
-            writeNoMedia(new File(baseDir, ".nomedia"));
-            writeNoMedia(new File(cacheDir, ".nomedia"));
-        } catch (Throwable throwable) {
-            setStatus("corrupt", safeMessage(throwable));
+            appendLoadError(errors, source.name(), result.error);
         }
+        setStatus(finalStatus, errors.toString());
     }
 
     private void setStatus(String status, String error) {
         this.status = status;
         this.error = error == null ? "" : error;
-        Log.i(TAG, "pack.status status=" + this.status + " error=" + this.error);
+        Log.i(TAG, "pack.status status=" + this.status
+                + " source=" + activeSourceName
+                + " path=" + activeSourcePath
+                + " error=" + this.error);
     }
 
-    private Map<String, AudioPackEntry> readIndex(File file) throws Exception {
+    private ArrayList<PackSource> buildPackSources() {
+        final ArrayList<PackSource> sources = new ArrayList<>();
+        sources.add(new AssetPackSource(context.getAssets()));
+
+        File filesRoot = context.getExternalFilesDir(null);
+        if (filesRoot == null) {
+            filesRoot = context.getFilesDir();
+        }
+        sources.add(new FilePackSource(new File(filesRoot, PACK_DIR_NAME)));
+        return sources;
+    }
+
+    private LoadResult tryLoadSource(PackSource source) {
+        try {
+            if (!source.hasReady()) {
+                return LoadResult.failed("missing", "ready_marker_missing");
+            }
+            if (!source.hasPack()) {
+                return LoadResult.failed("missing", "pack_missing");
+            }
+            if (!source.hasIndex()) {
+                return LoadResult.failed("missing", "index_missing");
+            }
+
+            final JSONObject ready = new JSONObject(readStreamText(source.openReady()));
+            if (!VERSION.equals(ready.optString("version", ""))) {
+                return LoadResult.failed("version_mismatch", "ready_version_mismatch");
+            }
+
+            final long packBytes = source.packLength();
+            final long expectedPackBytes = ready.optLong("packBytes", -1L);
+            if (expectedPackBytes >= 0L && packBytes != expectedPackBytes) {
+                return LoadResult.failed("corrupt", "pack_size_mismatch");
+            }
+
+            final String expectedIndexSha256 = ready.optString("indexSha256", "");
+            if (expectedIndexSha256.length() > 0
+                    && !expectedIndexSha256.equalsIgnoreCase(sha256Stream(source.openIndex()))) {
+                return LoadResult.failed("corrupt", "index_sha256_mismatch");
+            }
+
+            final Map<String, AudioPackEntry> loadedEntries = readIndex(source.openIndex());
+            final int expectedEntries = ready.optInt("entryCount", loadedEntries.size());
+            if (expectedEntries != loadedEntries.size()) {
+                return LoadResult.failed("version_mismatch", "entry_count_mismatch");
+            }
+            return LoadResult.ready(packBytes, loadedEntries);
+        } catch (Throwable throwable) {
+            return LoadResult.failed("corrupt", safeMessage(throwable));
+        }
+    }
+
+    private void appendLoadError(StringBuilder builder, String source, String error) {
+        if (builder.length() > 0) {
+            builder.append("; ");
+        }
+        builder.append(source).append(":");
+        builder.append(error == null || error.length() == 0 ? "unknown" : error);
+    }
+
+    private Map<String, AudioPackEntry> readIndex(InputStream input) throws Exception {
         final Map<String, AudioPackEntry> map = new HashMap<>();
         final BufferedReader reader = new BufferedReader(
-                new InputStreamReader(new FileInputStream(file), "UTF-8")
+                new InputStreamReader(input, "UTF-8")
         );
         try {
             String line = reader.readLine();
@@ -267,31 +317,16 @@ public final class AudioPackManager {
     }
 
     private void extractToTemp(AudioPackEntry entry, File tempFile) throws Exception {
-        if (entry.offset < 0L || entry.length <= 0L || entry.offset + entry.length > packFile.length()) {
+        if (activeSource == null) {
+            throw new IllegalStateException("pack_source_missing");
+        }
+        if (entry.offset < 0L
+                || entry.length <= 0L
+                || activePackBytes < 0L
+                || entry.offset > activePackBytes - entry.length) {
             throw new IllegalStateException("entry_out_of_bounds");
         }
-        final RandomAccessFile input = new RandomAccessFile(packFile, "r");
-        final FileOutputStream output = new FileOutputStream(tempFile);
-        try {
-            input.seek(entry.offset);
-            long remaining = entry.length;
-            final byte[] buffer = new byte[64 * 1024];
-            while (remaining > 0L) {
-                final int toRead = (int) Math.min(buffer.length, remaining);
-                final int read = input.read(buffer, 0, toRead);
-                if (read < 0) {
-                    throw new IllegalStateException("pack_eof");
-                }
-                output.write(buffer, 0, read);
-                remaining -= read;
-            }
-        } finally {
-            try {
-                output.close();
-            } finally {
-                input.close();
-            }
-        }
+        activeSource.extractTo(entry, tempFile);
     }
 
     private boolean isValidCache(File file, AudioPackEntry entry) {
@@ -360,6 +395,258 @@ public final class AudioPackManager {
             entryLocks.put(contentId, lock);
         }
         return lock;
+    }
+
+    private interface PackSource {
+        String name();
+
+        String displayPath();
+
+        boolean hasReady();
+
+        boolean hasPack();
+
+        boolean hasIndex();
+
+        InputStream openReady() throws Exception;
+
+        InputStream openIndex() throws Exception;
+
+        long packLength() throws Exception;
+
+        void extractTo(AudioPackEntry entry, File tempFile) throws Exception;
+
+        void writeNoMedia();
+    }
+
+    private static final class AssetPackSource implements PackSource {
+        private final AssetManager assetManager;
+
+        AssetPackSource(AssetManager assetManager) {
+            this.assetManager = assetManager;
+        }
+
+        @Override
+        public String name() {
+            return "apk_assets";
+        }
+
+        @Override
+        public String displayPath() {
+            return "assets/" + ASSET_PACK_DIR;
+        }
+
+        @Override
+        public boolean hasReady() {
+            return assetExists(READY_FILE_NAME);
+        }
+
+        @Override
+        public boolean hasPack() {
+            return assetExists(PACK_FILE_NAME);
+        }
+
+        @Override
+        public boolean hasIndex() {
+            return assetExists(INDEX_FILE_NAME);
+        }
+
+        @Override
+        public InputStream openReady() throws Exception {
+            return assetManager.open(assetPath(READY_FILE_NAME));
+        }
+
+        @Override
+        public InputStream openIndex() throws Exception {
+            return assetManager.open(assetPath(INDEX_FILE_NAME));
+        }
+
+        @Override
+        public long packLength() throws Exception {
+            final AssetFileDescriptor descriptor = assetManager.openFd(assetPath(PACK_FILE_NAME));
+            try {
+                return descriptor.getLength();
+            } finally {
+                descriptor.close();
+            }
+        }
+
+        @Override
+        public void extractTo(AudioPackEntry entry, File tempFile) throws Exception {
+            final AssetFileDescriptor descriptor = assetManager.openFd(assetPath(PACK_FILE_NAME));
+            FileInputStream input = null;
+            final FileOutputStream output = new FileOutputStream(tempFile);
+            try {
+                input = new FileInputStream(descriptor.getFileDescriptor());
+                final FileChannel channel = input.getChannel();
+                channel.position(descriptor.getStartOffset() + entry.offset);
+                copyExact(input, output, entry.length);
+            } finally {
+                try {
+                    output.close();
+                } finally {
+                    if (input != null) {
+                        try {
+                            input.close();
+                        } finally {
+                            descriptor.close();
+                        }
+                    } else {
+                        descriptor.close();
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void writeNoMedia() {
+        }
+
+        private boolean assetExists(String fileName) {
+            InputStream input = null;
+            try {
+                input = assetManager.open(assetPath(fileName));
+                return true;
+            } catch (Throwable throwable) {
+                return false;
+            } finally {
+                if (input != null) {
+                    try {
+                        input.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+
+        private String assetPath(String fileName) {
+            return ASSET_PACK_DIR + "/" + fileName;
+        }
+    }
+
+    private final class FilePackSource implements PackSource {
+        private final File baseDir;
+        private final File readyFile;
+        private final File indexFile;
+        private final File packFile;
+
+        FilePackSource(File baseDir) {
+            this.baseDir = baseDir;
+            this.readyFile = new File(baseDir, READY_FILE_NAME);
+            this.indexFile = new File(baseDir, INDEX_FILE_NAME);
+            this.packFile = new File(baseDir, PACK_FILE_NAME);
+        }
+
+        @Override
+        public String name() {
+            return "external_private";
+        }
+
+        @Override
+        public String displayPath() {
+            return baseDir.getAbsolutePath();
+        }
+
+        @Override
+        public boolean hasReady() {
+            return readyFile.isFile();
+        }
+
+        @Override
+        public boolean hasPack() {
+            return packFile.isFile();
+        }
+
+        @Override
+        public boolean hasIndex() {
+            return indexFile.isFile();
+        }
+
+        @Override
+        public InputStream openReady() throws Exception {
+            return new FileInputStream(readyFile);
+        }
+
+        @Override
+        public InputStream openIndex() throws Exception {
+            return new FileInputStream(indexFile);
+        }
+
+        @Override
+        public long packLength() {
+            return packFile.length();
+        }
+
+        @Override
+        public void extractTo(AudioPackEntry entry, File tempFile) throws Exception {
+            final RandomAccessFile input = new RandomAccessFile(packFile, "r");
+            final FileOutputStream output = new FileOutputStream(tempFile);
+            try {
+                input.seek(entry.offset);
+                copyExact(input, output, entry.length);
+            } finally {
+                try {
+                    output.close();
+                } finally {
+                    input.close();
+                }
+            }
+        }
+
+        @Override
+        public void writeNoMedia() {
+            AudioPackManager.this.writeNoMedia(new File(baseDir, ".nomedia"));
+        }
+    }
+
+    private static final class LoadResult {
+        final String status;
+        final String error;
+        final long packBytes;
+        final Map<String, AudioPackEntry> entries;
+
+        private LoadResult(String status, String error, long packBytes, Map<String, AudioPackEntry> entries) {
+            this.status = status;
+            this.error = error;
+            this.packBytes = packBytes;
+            this.entries = entries;
+        }
+
+        static LoadResult ready(long packBytes, Map<String, AudioPackEntry> entries) {
+            return new LoadResult("ready", "", packBytes, entries);
+        }
+
+        static LoadResult failed(String status, String error) {
+            return new LoadResult(status, error, -1L, Collections.<String, AudioPackEntry>emptyMap());
+        }
+    }
+
+    private static void copyExact(InputStream input, FileOutputStream output, long byteCount) throws Exception {
+        long remaining = byteCount;
+        final byte[] buffer = new byte[64 * 1024];
+        while (remaining > 0L) {
+            final int toRead = (int) Math.min(buffer.length, remaining);
+            final int read = input.read(buffer, 0, toRead);
+            if (read < 0) {
+                throw new IllegalStateException("pack_eof");
+            }
+            output.write(buffer, 0, read);
+            remaining -= read;
+        }
+    }
+
+    private static void copyExact(RandomAccessFile input, FileOutputStream output, long byteCount) throws Exception {
+        long remaining = byteCount;
+        final byte[] buffer = new byte[64 * 1024];
+        while (remaining > 0L) {
+            final int toRead = (int) Math.min(buffer.length, remaining);
+            final int read = input.read(buffer, 0, toRead);
+            if (read < 0) {
+                throw new IllegalStateException("pack_eof");
+            }
+            output.write(buffer, 0, read);
+            remaining -= read;
+        }
     }
 
     private String normalizeAudioUrl(String value) throws Exception {
@@ -460,6 +747,8 @@ public final class AudioPackManager {
             payload.put("status", status);
             payload.put("version", VERSION);
             payload.put("entryCount", entryCount);
+            payload.put("source", activeSourceName);
+            payload.put("sourcePath", activeSourcePath);
             payload.put("error", error);
             return payload.toString();
         } catch (Throwable throwable) {
@@ -482,6 +771,7 @@ public final class AudioPackManager {
             payload.put("contentId", contentId == null ? "" : contentId);
             payload.put("cachePath", cachePath == null ? "" : cachePath);
             payload.put("bytes", bytes);
+            payload.put("packSource", activeSourceName);
             payload.put("error", error == null ? "" : error);
             return payload.toString();
         } catch (Throwable throwable) {
@@ -500,19 +790,18 @@ public final class AudioPackManager {
         }
     }
 
-    private String readFileText(File file) throws Exception {
-        final FileInputStream input = new FileInputStream(file);
+    private String readStreamText(InputStream input) throws Exception {
+        final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        final byte[] buffer = new byte[16 * 1024];
         try {
-            final byte[] bytes = new byte[(int) file.length()];
-            int offset = 0;
-            while (offset < bytes.length) {
-                final int read = input.read(bytes, offset, bytes.length - offset);
+            while (true) {
+                final int read = input.read(buffer);
                 if (read < 0) {
                     break;
                 }
-                offset += read;
+                output.write(buffer, 0, read);
             }
-            return new String(bytes, "UTF-8");
+            return new String(output.toByteArray(), "UTF-8");
         } finally {
             input.close();
         }
@@ -522,13 +811,30 @@ public final class AudioPackManager {
         return digestFile(file, "SHA-1");
     }
 
-    private String sha256File(File file) throws Exception {
-        return digestFile(file, "SHA-256");
+    private String sha256Stream(InputStream input) throws Exception {
+        return digestStream(input, "SHA-256");
     }
 
     private String digestFile(File file, String algorithm) throws Exception {
         final MessageDigest digest = MessageDigest.getInstance(algorithm);
         final FileInputStream input = new FileInputStream(file);
+        final byte[] buffer = new byte[64 * 1024];
+        try {
+            while (true) {
+                final int read = input.read(buffer);
+                if (read < 0) {
+                    break;
+                }
+                digest.update(buffer, 0, read);
+            }
+        } finally {
+            input.close();
+        }
+        return toHex(digest.digest());
+    }
+
+    private String digestStream(InputStream input, String algorithm) throws Exception {
+        final MessageDigest digest = MessageDigest.getInstance(algorithm);
         final byte[] buffer = new byte[64 * 1024];
         try {
             while (true) {

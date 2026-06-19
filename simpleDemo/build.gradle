@@ -16,6 +16,34 @@ def signingProp = { name ->
     return value
 }
 
+def embeddedAudioPackSourceDir = rootProject.file('newword/audio-pack-v1')
+def embeddedAudioPackAssetsDir = file("$buildDir/generated/assets/embeddedAudioPack")
+def embeddedAudioPackFiles = [
+        'audio-ready-v1.json',
+        'audio-index-v1.tsv',
+        'word-audio-v1.pack'
+]
+
+tasks.register('prepareEmbeddedAudioPackAssets', Copy) {
+    from(embeddedAudioPackSourceDir) {
+        include embeddedAudioPackFiles
+        into 'wwcc-audio'
+    }
+    into embeddedAudioPackAssetsDir
+
+    doFirst {
+        if (!embeddedAudioPackSourceDir.isDirectory()) {
+            throw new GradleException("Missing embedded audio pack directory: ${embeddedAudioPackSourceDir}")
+        }
+        embeddedAudioPackFiles.each { fileName ->
+            def sourceFile = new File(embeddedAudioPackSourceDir, fileName)
+            if (!sourceFile.isFile()) {
+                throw new GradleException("Missing embedded audio pack file: ${sourceFile}")
+            }
+        }
+    }
+}
+
 android {
     compileSdkVersion 33
     buildToolsVersion '33.0.0'
@@ -24,13 +52,18 @@ android {
         applicationId "com.c8codex.forgetMe"
         minSdkVersion 21
         targetSdkVersion 33
-        versionCode 126
-        versionName "1.2.6"
+        versionCode 129
+        versionName "1.2.7c"
         multiDexEnabled true
 //        compileOptions {
-//            sourceCompatibility JavaVersion.VERSION_1_8 // 淇敼: 浠嶫avaVersion.VERSION_1_8鏀逛负JavaVersion.VERSION_17
-//            targetCompatibility JavaVersion.VERSION_1_8 // 淇敼: 浠嶫avaVersion.VERSION_1_8鏀逛负JavaVersion.VERSION_17
+//            sourceCompatibility JavaVersion.VERSION_1_8 // 濞ｅ浂鍠楅弫? 濞寸姴涓渁vaVersion.VERSION_1_8闁衡偓闁稖绀婮avaVersion.VERSION_17
+//            targetCompatibility JavaVersion.VERSION_1_8 // 濞ｅ浂鍠楅弫? 濞寸姴涓渁vaVersion.VERSION_1_8闁衡偓闁稖绀婮avaVersion.VERSION_17
 //        }
+    }
+    sourceSets {
+        main {
+            assets.srcDirs += embeddedAudioPackAssetsDir
+        }
     }
     signingConfigs {
         config {
@@ -44,11 +77,11 @@ android {
     }
 
     applicationVariants.all { variant ->
-        variant.outputs.all { output ->// each 鏀逛负 all
+        variant.outputs.all { output ->// each 闁衡偓闁稖绀?all
             def outFile = output.outputFile
             if (outFile != null && outFile.name.endsWith('.apk')) {
                 if("${variant.buildType.name}" == "release"){
-                    //release涓嶉渶瑕佸甫鍚庣紑
+                    //release濞戞挸绉瑰〒鍓佹啺娴ｅ摜鏁ㄩ柛姘捣缁?
                     outputFileName = "WWCC-v${variant.versionName}.apk"
                 }else{
                     outputFileName = "WWCC-v${variant.versionName}.apk"
@@ -70,7 +103,14 @@ android {
     }
     aaptOptions {
         additionalParameters '--auto-add-overlay'
+        noCompress 'pack'
         ignoreAssetsPattern "!.svn:!.git:.*:!CVS:!thumbs.db:!picasa.ini:!*.scc:*~"
+    }
+}
+
+afterEvaluate {
+    tasks.matching { task -> task.name.startsWith('merge') && task.name.endsWith('Assets') }.configureEach {
+        dependsOn tasks.named('prepareEmbeddedAudioPackAssets')
     }
 }
 
@@ -90,12 +130,12 @@ dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
     implementation fileTree(dir: 'libs', include: ['*.aar'])
 
-    /*uniapp鎵€闇€搴?----------------------寮€濮?/
+    /* uni-app dependencies start */
     implementation 'androidx.recyclerview:recyclerview:1.1.0'
     implementation 'com.facebook.fresco:fresco:1.13.0'
     implementation "com.facebook.fresco:animated-gif:1.13.0"
-    /*uniapp鎵€闇€搴?----------------------缁撴潫*/
-    // 鍩哄骇闇€瑕侊紝蹇呴』娣诲姞
+    /* uni-app dependencies end */
+    // 闁糕晛鎼鍥閳ь剛鎲版笟濠勭闊洤鎳橀妴蹇撉庣拠鎻掝潱
     implementation 'com.github.bumptech.glide:glide:4.9.0'
     implementation 'com.alibaba:fastjson:1.2.83'
     implementation 'androidx.webkit:webkit:1.3.0'
@@ -103,9 +143,9 @@ dependencies {
     implementation 'androidx.core:core:1.1.0'
     implementation "androidx.fragment:fragment:1.1.0"
     implementation 'androidx.appcompat:appcompat:1.1.0'
-    // 娣诲姞uni-app鎻掍欢
+    // 婵烇綀顕ф慨鐎爊i-app闁圭粯甯婂▎?
 
-    // uts渚濊禆
+    // uts濞撴碍绻嗙粋?
     implementation "com.squareup.okhttp3:okhttp:3.12.12"
     implementation "androidx.core:core-ktx:1.6.0"
     implementation "org.jetbrains.kotlin:kotlin-stdlib:1.8.10"
