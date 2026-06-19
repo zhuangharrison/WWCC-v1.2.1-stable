@@ -186,6 +186,22 @@ function createHarness(options = {}) {
     ((url) => {
       throw new Error(`Unexpected download: ${url}`);
     });
+  const packStatusHandler =
+    options.packStatus ||
+    (() => ({
+      status: "missing",
+      entryCount: 0,
+      error: "test_pack_missing"
+    }));
+  const packExtractHandler =
+    options.packExtract ||
+    (() => ({
+      status: "missing",
+      source: "",
+      cachePath: "",
+      bytes: 0,
+      error: "test_pack_missing"
+    }));
   const fileInfoHandler =
     options.fileInfo ||
     ((filePath) => {
@@ -207,10 +223,16 @@ function createHarness(options = {}) {
   const teardownErrorMode = options.teardownErrorMode || "";
   const teardownErrorPayload =
     options.teardownErrorPayload || { errMsg: "sync_teardown_error" };
+  const nowHandler = options.now || (() => Date.now());
 
   const sandbox = {
     console,
     Promise,
+    Date: class FakeDate extends Date {
+      static now() {
+        return Number(nowHandler());
+      }
+    },
     globalThis: {},
     setTimeout: scheduler.setTimeout,
     clearTimeout: scheduler.clearTimeout,
@@ -224,8 +246,14 @@ function createHarness(options = {}) {
         runtimeMainActivity() {
           return activityToken;
         },
-        invoke(_activity, methodName) {
+        invoke(_activity, methodName, ...args) {
           permissionCalls.push(methodName);
+          if (methodName === "getAudioPackStatus") {
+            return JSON.stringify(packStatusHandler());
+          }
+          if (methodName === "extractAudioEntryByUrl") {
+            return JSON.stringify(packExtractHandler(args[0]));
+          }
           if (methodName === "peekAudioReadPermissionState") {
             return JSON.stringify(normalizePermissionState());
           }
@@ -911,6 +939,197 @@ async function testFreshOssPlayErrorEvictsRuntimeCache() {
   assert.strictEqual(harness.api.getActiveContext().src, secondTemp);
 }
 
+async function testPackExtractPlaysBeforeLegacyLocal() {
+  const ossUrl =
+    "https://mrzai.oss-cn-shenzhen.aliyuncs.com/word/oss_upload_part1_10000/alpha.mp3";
+  const packPath = "/storage/emulated/0/Android/data/app/cache/wwcc-audio-pack/v1/alpha.mp3";
+  const legacyLocal = "/sdcard/word/oss_upload_part1_10000/a/alpha.mp3";
+  const harness = createHarness({
+    permissionState: { granted: true, status: "granted" },
+    metadata: () => ({
+      status: 200,
+      data: ossUrl
+    }),
+    packStatus: () => ({
+      status: "ready",
+      entryCount: 31839,
+      error: ""
+    }),
+    packExtract: (url) => {
+      assert.strictEqual(url, ossUrl);
+      return {
+        status: "ok",
+        source: "pack_extract",
+        cachePath: packPath,
+        bytes: 4096,
+        error: ""
+      };
+    },
+    localFiles: {
+      [legacyLocal]: { exists: true, size: 4096 }
+    },
+    download: (url) => {
+      throw new Error(`Pack hit must not download: ${url}`);
+    }
+  });
+
+  await harness.api.playWord({ word: "alpha" });
+  await flushMicrotasks();
+
+  assert.strictEqual(harness.api.getActiveContext().src, packPath);
+  assert.strictEqual(countEvents(harness.logs, "pack_extract_hit"), 1);
+  assert.strictEqual(countEvents(harness.logs, "local_hit"), 0);
+  assert.strictEqual(
+    harness.permissionCalls.includes("requestAudioReadPermissionIfNeeded"),
+    false
+  );
+}
+
+async function testPackMissFallsBackToLegacyLocal() {
+  const ossUrl =
+    "https://mrzai.oss-cn-shenzhen.aliyuncs.com/word/oss_upload_part1_10000/beta.mp3";
+  const legacyLocal = "/sdcard/word/oss_upload_part1_10000/b/beta.mp3";
+  const harness = createHarness({
+    permissionState: { granted: true, status: "granted" },
+    metadata: () => ({
+      status: 200,
+      data: ossUrl
+    }),
+    packStatus: () => ({
+      status: "ready",
+      entryCount: 31839,
+      error: ""
+    }),
+    packExtract: () => ({
+      status: "missing",
+      source: "",
+      cachePath: "",
+      bytes: 0,
+      error: "entry_not_found"
+    }),
+    localFiles: {
+      [legacyLocal]: { exists: true, size: 4096 }
+    },
+    download: (url) => {
+      throw new Error(`Legacy local fallback must not download: ${url}`);
+    }
+  });
+
+  await harness.api.playWord({ word: "beta" });
+  await flushMicrotasks();
+
+  assert.strictEqual(harness.api.getActiveContext().src, legacyLocal);
+  assert.strictEqual(countEvents(harness.logs, "pack_miss"), 1);
+  assert.strictEqual(countEvents(harness.logs, "local_hit"), 1);
+}
+
+async function testPackCorruptFallsBackToCloudWhenLegacyMissing() {
+  const ossUrl =
+    "https://mrzai.oss-cn-shenzhen.aliyuncs.com/lytcdd444444444444444444444444444444.mp3";
+  const ossTemp = "/tmp/pack-corrupt-cloud.mp3";
+  const harness = createHarness({
+    permissionState: { granted: true, status: "granted" },
+    metadata: () => ({
+      status: 200,
+      data: ossUrl
+    }),
+    packStatus: () => ({
+      status: "ready",
+      entryCount: 31839,
+      error: ""
+    }),
+    packExtract: () => ({
+      status: "corrupt",
+      source: "",
+      cachePath: "",
+      bytes: 0,
+      error: "sha1_mismatch"
+    }),
+    download: (url) => {
+      assert.strictEqual(url, ossUrl);
+      return { statusCode: 200, tempFilePath: ossTemp };
+    },
+    tempFiles: {
+      [ossTemp]: { exists: true, size: 4096 }
+    }
+  });
+
+  await harness.api.playWord({ word: "delta" });
+  await flushMicrotasks();
+
+  assert.strictEqual(harness.api.getActiveContext().src, ossTemp);
+  assert.strictEqual(countEvents(harness.logs, "pack_corrupt"), 1);
+  assert.strictEqual(countEvents(harness.logs, "cloud_download_start"), 1);
+}
+
+async function testPackStatusMissingRetriesAfterTtl() {
+  const ossUrl =
+    "https://mrzai.oss-cn-shenzhen.aliyuncs.com/word/oss_upload_part1_10000/retry.mp3";
+  const legacyLocal = "/sdcard/word/oss_upload_part1_10000/r/retry.mp3";
+  const packPath =
+    "/storage/emulated/0/Android/data/app/cache/wwcc-audio-pack/v1/retry.mp3";
+  let now = 1000;
+  let packReady = false;
+  let statusCalls = 0;
+  let extractCalls = 0;
+  const harness = createHarness({
+    now: () => now,
+    permissionState: { granted: true, status: "granted" },
+    metadata: () => ({
+      status: 200,
+      data: ossUrl
+    }),
+    packStatus: () => {
+      statusCalls += 1;
+      return packReady
+        ? { status: "ready", entryCount: 31839, error: "" }
+        : { status: "missing", entryCount: 0, error: "ready_marker_missing" };
+    },
+    packExtract: (url) => {
+      extractCalls += 1;
+      assert.strictEqual(url, ossUrl);
+      return {
+        status: "ok",
+        source: "pack_extract",
+        cachePath: packPath,
+        bytes: 4096,
+        error: ""
+      };
+    },
+    localFiles: {
+      [legacyLocal]: { exists: true, size: 4096 }
+    },
+    fileInfo: (filePath) => {
+      if (filePath === legacyLocal) {
+        return { size: 4096 };
+      }
+      throw new Error(`Unexpected fileInfo: ${filePath}`);
+    }
+  });
+
+  await harness.api.playWord({ word: "retry" });
+  await flushMicrotasks();
+  assert.strictEqual(harness.api.getActiveContext().src, legacyLocal);
+  assert.strictEqual(statusCalls, 1);
+  assert.strictEqual(extractCalls, 0);
+
+  packReady = true;
+  now += 4999;
+  await harness.api.playWord({ word: "retry" });
+  await flushMicrotasks();
+  assert.strictEqual(harness.api.getActiveContext().src, legacyLocal);
+  assert.strictEqual(statusCalls, 1);
+  assert.strictEqual(extractCalls, 0);
+
+  now += 2;
+  await harness.api.playWord({ word: "retry" });
+  await flushMicrotasks();
+  assert.strictEqual(harness.api.getActiveContext().src, packPath);
+  assert.strictEqual(statusCalls, 2);
+  assert.strictEqual(extractCalls, 1);
+  assert.strictEqual(countEvents(harness.logs, "pack_extract_hit"), 1);
+}
+
 async function testPermissionPendingTimeoutDoesNotFallback() {
   const harness = createHarness({
     permissionState: {
@@ -967,6 +1186,10 @@ async function main() {
   await testRuntimeCloudTempCacheReusesConfirmedOssTemp();
   await testRuntimeCloudTempCacheErrorEvictsAndRedownloadsOnce();
   await testFreshOssPlayErrorEvictsRuntimeCache();
+  await testPackExtractPlaysBeforeLegacyLocal();
+  await testPackMissFallsBackToLegacyLocal();
+  await testPackCorruptFallsBackToCloudWhenLegacyMissing();
+  await testPackStatusMissingRetriesAfterTtl();
   await testPermissionPendingTimeoutDoesNotFallback();
 
   assert(
@@ -998,6 +1221,15 @@ async function main() {
     "Expected runtime local miss cache hit logging in app-service.js"
   );
   assert(
+    source.includes("getAudioPackStatus") &&
+      source.includes("extractAudioEntryByUrl"),
+    "Expected audio pack bridge calls in app-service.js"
+  );
+  assert(
+    source.includes("pack_extract_hit") && source.includes("pack_miss"),
+    "Expected audio pack result logging in app-service.js"
+  );
+  assert(
     source.includes("const gateCPreloadAudioBatch=e=>__async"),
     "Expected preload function to remain defined"
   );
@@ -1021,6 +1253,16 @@ async function main() {
       activitySource
     ),
     "Expected Activity permission state bridge"
+  );
+  assert(
+    /public synchronized String getAudioPackStatus\(\)/.test(activitySource),
+    "Expected Activity audio pack status bridge"
+  );
+  assert(
+    /public synchronized String extractAudioEntryByUrl\(String audioUrl\)/.test(
+      activitySource
+    ),
+    "Expected Activity audio pack extract bridge"
   );
   const onCreateMatch = activitySource.match(
     /public void onCreate\(Bundle bundle\)\s*\{([\s\S]*?)\n\s*\}/

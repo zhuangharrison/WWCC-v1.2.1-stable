@@ -1,7 +1,11 @@
 package com.c8codex.forgetMe;
 
+import android.app.ActivityManager;
+import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.Process;
 import android.util.Log;
 
 import java.io.File;
@@ -12,9 +16,11 @@ final class DCloudResourceGuard {
 
     private static final String TAG = "WWCCDCloudGuard";
     private static final String APP_ID = "__UNI__AE20757";
-    private static final String RESOURCE_VERSION = "1.2.5-20260615-cachefix2";
+    private static final String RESOURCE_VERSION = "1.2.7D-20260619-remember-login1";
     private static final String PREFS_NAME = "wwcc_dcloud_resource_guard";
     private static final String KEY_RESOURCE_VERSION = "resource_version";
+
+    private static boolean guardRanThisProcess = false;
 
     private DCloudResourceGuard() {
     }
@@ -27,7 +33,18 @@ final class DCloudResourceGuard {
         Context appContext = context.getApplicationContext() == null
                 ? context
                 : context.getApplicationContext();
-        clearWeexRuntimeCache(appContext);
+
+        if (guardRanThisProcess) {
+            Log.i(TAG, "dcloud.cache_guard_process_skip version=" + RESOURCE_VERSION);
+            return;
+        }
+        guardRanThisProcess = true;
+
+        if (!isMainProcess(appContext)) {
+            Log.i(TAG, "dcloud.cache_guard_non_main_skip process=" + getCurrentProcessName(appContext));
+            return;
+        }
+
         SharedPreferences prefs = appContext.getSharedPreferences(
                 PREFS_NAME,
                 Context.MODE_PRIVATE
@@ -38,6 +55,7 @@ final class DCloudResourceGuard {
             return;
         }
 
+        clearWeexRuntimeCache(appContext);
         boolean failed = false;
         int found = 0;
         int deleted = 0;
@@ -66,6 +84,32 @@ final class DCloudResourceGuard {
                         + " deleted=" + deleted
                         + " failed=" + failed
         );
+    }
+
+    private static boolean isMainProcess(Context context) {
+        String processName = getCurrentProcessName(context);
+        return processName == null || context.getPackageName().equals(processName);
+    }
+
+    private static String getCurrentProcessName(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return Application.getProcessName();
+        }
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (manager == null) {
+            return null;
+        }
+        int pid = Process.myPid();
+        List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
+        if (processes == null) {
+            return null;
+        }
+        for (ActivityManager.RunningAppProcessInfo process : processes) {
+            if (process.pid == pid) {
+                return process.processName;
+            }
+        }
+        return null;
     }
 
     private static List<File> candidateAppCacheDirs(Context context) {
