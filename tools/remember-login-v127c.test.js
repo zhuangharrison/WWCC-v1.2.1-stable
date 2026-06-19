@@ -74,9 +74,9 @@ assert(appService.includes('a.data&&a.data.msg||"请求错误"'));
 assert(appService.includes('fail(t){o?n(t):(uni.showToast({icon:"none",title:"网络错误，请求超时"}),n(t))}'));
 assert.strictEqual(count(appService, 'removeStorage({key:"loginToken"'), 2);
 
-assert(buildGradle.includes('versionCode 129'));
-assert(buildGradle.includes('versionName "1.2.7c"'));
-assert(dcloudControl.includes('appver="1.2.7c"'));
-assert(resourceGuard.includes('1.2.7c-20260619-remember-login1'));
+assert(buildGradle.includes('versionCode 130'));
+assert(buildGradle.includes('versionName "1.2.7D"'));
+assert(dcloudControl.includes('appver="1.2.7D"'));
+assert(resourceGuard.includes('1.2.7D-20260619-remember-login1'));
 
-console.log('remember-login v1.2.7c checks passed');
+console.log('remember-login v1.2.7D checks passed');

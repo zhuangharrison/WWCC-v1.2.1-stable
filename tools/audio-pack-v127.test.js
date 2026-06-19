@@ -36,6 +36,13 @@ const dcloudControlPath = path.join(
   "data",
   "dcloud_control.xml"
 );
+const manifestPath = path.join(
+  root,
+  "simpleDemo",
+  "src",
+  "main",
+  "AndroidManifest.xml"
+);
 const audioPackDir = path.join(root, "newword", "audio-pack-v1");
 
 function read(filePath) {
@@ -54,10 +61,21 @@ function testVersionMarkers() {
   const guard = read(guardPath);
   const dcloud = read(dcloudControlPath);
 
-  assertIncludes(gradle, "versionCode 129", "versionCode 129");
-  assertIncludes(gradle, 'versionName "1.2.7c"', "versionName 1.2.7c");
-  assertIncludes(guard, 'RESOURCE_VERSION = "1.2.7c-20260619-remember-login1"', "resource guard marker");
-  assertIncludes(dcloud, 'appver="1.2.7c"', "dcloud appver 1.2.7c");
+  assertIncludes(gradle, "versionCode 130", "versionCode 130");
+  assertIncludes(gradle, 'versionName "1.2.7D"', "versionName 1.2.7D");
+  assertIncludes(guard, 'RESOURCE_VERSION = "1.2.7D-20260619-remember-login1"', "resource guard marker");
+  assertIncludes(dcloud, 'appver="1.2.7D"', "dcloud appver 1.2.7D");
+}
+
+function testLauncherManifestOnly() {
+  const manifest = read(manifestPath);
+
+  assertIncludes(manifest, "android.intent.category.LAUNCHER", "launcher category");
+  assert.strictEqual(
+    manifest.includes("android.intent.category.HOME"),
+    false,
+    "APK manifest must not claim Android HOME"
+  );
 }
 
 function testGradleEmbedsPackWithoutGitAsset() {
@@ -133,10 +151,11 @@ function testAudioPackFilesExistForManualBuild() {
 
 function main() {
   testVersionMarkers();
+  testLauncherManifestOnly();
   testGradleEmbedsPackWithoutGitAsset();
   testAudioPackManagerSources();
   testAudioPackFilesExistForManualBuild();
-  console.log("audio-pack-v127c tests passed");
+  console.log("audio-pack-v127d tests passed");
 }
 
 main();

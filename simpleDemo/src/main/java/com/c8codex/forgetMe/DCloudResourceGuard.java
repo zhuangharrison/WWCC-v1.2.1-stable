@@ -16,7 +16,7 @@ final class DCloudResourceGuard {
 
     private static final String TAG = "WWCCDCloudGuard";
     private static final String APP_ID = "__UNI__AE20757";
-    private static final String RESOURCE_VERSION = "1.2.7c-20260619-remember-login1";
+    private static final String RESOURCE_VERSION = "1.2.7D-20260619-remember-login1";
     private static final String PREFS_NAME = "wwcc_dcloud_resource_guard";
     private static final String KEY_RESOURCE_VERSION = "resource_version";
 

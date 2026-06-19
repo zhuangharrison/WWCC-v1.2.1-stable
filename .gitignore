@@ -3,6 +3,8 @@
 .omx/
 .tools/
 backups/
+.understand-anything/
+.tmp-audio-compare/
 **/build/
 **/release/
 *.apk
@@ -15,3 +17,14 @@ signing.properties
 local.properties
 .DS_Store
 Thumbs.db
+newword/
+reports/
+tablet-logs/
+bug-tablet-logs/
+tmp-apk-check/
+tmp-apk-check.zip
+*-factory-package/
+*-factory-package.zip
+v125clean-releases/
+v126clean-releases/
+wordcheck/
