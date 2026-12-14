@@ -131,6 +131,13 @@ function testAudioPackManagerSources() {
 }
 
 function testAudioPackFilesExistForManualBuild() {
+  // The audio pack is a large generated asset and is git-ignored, so it is
+  // absent on a fresh clone. Skip the file check there; release builds set
+  // WWCC_REQUIRE_AUDIO_PACK=1 to keep the strict manual-build gate.
+  if (!fs.existsSync(audioPackDir) && process.env.WWCC_REQUIRE_AUDIO_PACK !== "1") {
+    console.log("audio-pack-v127: pack files not present, skipping manual-build check");
+    return;
+  }
   const required = [
     "audio-ready-v1.json",
     "audio-index-v1.tsv",
